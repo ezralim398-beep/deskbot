@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2563eb" />
+  <title>micro:bit 小狗 PWA</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0;
+      padding: 18px 16px 48px;
+      background: #eff6ff;
+      color: #0f172a;
+      max-width: 480px;
+      margin-inline: auto;
+    }
+    .card {
+      background: #ffffff;
+      border-radius: 18px;
+      padding: 16px;
+      margin-bottom: 14px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+    }
+    .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .status {
+      font-size: 0.82rem;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .status.ok { background: #dcfce7; color: #166534; }
+    button {
+      border: none;
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 0.95rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:active { transform: scale(0.98); }
+    .btn-ble { background: #0f766e; color: #fff; }
+    .btn-feed { background: #f59e0b; color: #fff; width: 100%; margin-top: 10px; }
+    .btn-sec { background: #e2e8f0; color: #1e293b; }
+
+    .pet-stage {
+      user-select: none;
+      touch-action: manipulation;
+      background: linear-gradient(180deg, #dbeafe 0%, #f8fafc 100%);
+      border: 2px dashed #93c5fd;
+      border-radius: 16px;
+      padding: 22px 12px;
+      text-align: center;
+      cursor: pointer;
+    }
+    .dog-face {
+      font-size: 3.4rem;
+      display: inline-block;
+      transition: transform 0.35s ease;
+    }
+    .dog-face.spin {
+      transform: rotate(360deg) scale(1.12);
+    }
+    .pet-hint { font-size: 0.85rem; color: #475569; margin-top: 8px; }
+    .reaction-text { font-size: 0.95rem; font-weight: 700; color: #1d4ed8; min-height: 22px; margin-top: 6px; }
+
+    .timer-box {
+      display: none;
+      background: #1e293b;
+      color: #f8fafc;
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 14px;
+      text-align: center;
+    }
+    .timer-box.active { display: block; }
+    .timer-label { font-size: 0.85rem; color: #93c5fd; letter-spacing: 1px; }
+    .timer-clock { font-size: 2.6rem; font-weight: 800; font-variant-numeric: tabular-nums; margin: 6px 0; }
+    .timer-actions { display: flex; gap: 8px; justify-content: center; margin-top: 8px; }
+
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      color: #475569;
+      background: #f8fafc;
+      border-radius: 10px;
+      padding: 10px;
+      max-height: 110px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="top-bar">
+      <div>
+        <div style="font-weight:800;font-size:1.1rem;">小狗蓝牙 PWA</div>
+        <div style="font-size:0.8rem;color:#64748b;">摸小狗互动 · 喂食 · 专注秒表</div>
+      </div>
+      <span id="bleBadge" class="status">未连接</span>
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+      <button id="connectBtn" class="btn-ble">连接 micro:bit 蓝牙</button>
+      <button id="focusStartBtn" class="btn-sec">开启专注</button>
+    </div>
+  </div>
+
+  <div id="timerBox" class="timer-box">
+    <div class="timer-label">FOCUS MODE · 专注倒计时</div>
+    <div id="timerClock" class="timer-clock">25:00</div>
+    <div class="timer-actions">
+      <button id="focusStopBtn" class="btn-sec">结束专注</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div id="petStage" class="pet-stage" role="button" tabindex="0">
+      <div id="dogFace" class="dog-face">🐶</div>
+      <div id="reactionText" class="reaction-text">摸一摸或点一下小狗</div>
+      <div class="pet-hint">micro:bit 收到后会微笑并转圈</div>
+    </div>
+    <button id="feedBtn" class="btn-feed">🍖 喂食小狗</button>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px;">状态日志</div>
+    <div id="logBox" class="log">准备就绪...</div>
+  </div>
+
+  <script>
+    const UART_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+    const UART_RX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+    const UART_TX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+
+    let bleDevice = null;
+    let rxCharacteristic = null;
+    let txCharacteristic = null;
+    let uartBuffer = "";
+
+    function appendLog(text) {
+      const box = document.getElementById("logBox");
+      box.textContent += "\n" + new Date().toLocaleTimeString() + " " + text;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function setBleUI(connected, name = "") {
+      const badge = document.getElementById("bleBadge");
+      if (connected) {
+        badge.textContent = "已连接 " + name;
+        badge.classList.add("ok");
+      } else {
+        badge.textContent = "未连接";
+        badge.classList.remove("ok");
+      }
+    }
+
+    function formatSec(totalSec) {
+      const s = Math.max(0, Number(totalSec) || 0);
+      const mm = String(Math.floor(s / 60)).padStart(2, "0");
+      const ss = String(s % 60).padStart(2, "0");
+      return `${mm}:${ss}`;
+    }
+
+    function setTimerVisible(show, sec = null) {
+      const box = document.getElementById("timerBox");
+      if (show) {
+        box.classList.add("active");
+        if (sec !== null) {
+          document.getElementById("timerClock").textContent = formatSec(sec);
+        }
+      } else {
+        box.classList.remove("active");
+      }
+    }
+
+    function handleUartLine(line) {
+      const msg = line.trim();
+      if (!msg) return;
+      if (msg.startsWith("FOCUS:ON:")) {
+        const sec = Number(msg.split(":")[2] || 1500);
+        setTimerVisible(true, sec);
+        appendLog("专注模式已开启");
+      } else if (msg === "FOCUS:OFF") {
+        setTimerVisible(false);
+        appendLog("专注模式已结束");
+      } else if (msg.startsWith("TIME:")) {
+        const sec = Number(msg.split(":")[1] || 0);
+        setTimerVisible(true, sec);
+      }
+    }
+
+    async function sendCommand(cmd) {
+      if (!rxCharacteristic) {
+        appendLog("请先连接蓝牙再发送: " + cmd);
+        return false;
+      }
+      try {
+        await rxCharacteristic.writeValue(new TextEncoder().encode(cmd + "\n"));
+        appendLog("发送指令: " + cmd);
+        return true;
+      } catch (err) {
+        appendLog("发送失败: " + err.message);
+        return false;
+      }
+    }
+
+    async function connectMicrobit() {
+      if (!navigator.bluetooth) {
+        appendLog("此浏览器不支持 Web Bluetooth（通常需在 HTTPS 或 localhost 下的支持浏览器使用）");
+        return;
+      }
+      try {
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: "BBC micro:bit" }],
+          optionalServices: [UART_SERVICE]
+        });
+        bleDevice.addEventListener("gattserverdisconnected", () => {
+          rxCharacteristic = null;
+          txCharacteristic = null;
+          setBleUI(false);
+          setTimerVisible(false);
+          appendLog("蓝牙已断开");
+        });
+
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(UART_SERVICE);
+        rxCharacteristic = await service.getCharacteristic(UART_RX);
+        txCharacteristic = await service.getCharacteristic(UART_TX);
+
+        await txCharacteristic.startNotifications();
+        txCharacteristic.addEventListener("characteristicvaluechanged", (e) => {
+          uartBuffer += new TextDecoder().decode(e.target.value);
+          const parts = uartBuffer.split("\n");
+          uartBuffer = parts.pop();
+          for (const part of parts) {
+            handleUartLine(part);
+          }
+        });
+
+        setBleUI(true, bleDevice.name || "micro:bit");
+        appendLog("已连接: " + (bleDevice.name || "micro:bit"));
+      } catch (err) {
+        appendLog("连接失败: " + err.message);
+      }
+    }
+
+    function triggerPetAnimation() {
+      const face = document.getElementById("dogFace");
+      const text = document.getElementById("reactionText");
+      face.textContent = "🥰";
+      face.classList.add("spin");
+      text.textContent = "开心转圈圈中！";
+      sendCommand("PET");
+      setTimeout(() => {
+        face.classList.remove("spin");
+        face.textContent = "🐶";
+        text.textContent = "摸一摸或点一下小狗";
+      }, 900);
+    }
+
+    document.getElementById("connectBtn").addEventListener("click", connectMicrobit);
+    document.getElementById("petStage").addEventListener("pointerdown", triggerPetAnimation);
+    document.getElementById("feedBtn").addEventListener("click", () => {
+      const text = document.getElementById("reactionText");
+      text.textContent = "吃到美味零食啦！";
+      sendCommand("FEED");
+      setTimeout(() => {
+        text.textContent = "摸一摸或点一下小狗";
+      }, 900);
+    });
+    document.getElementById("focusStartBtn").addEventListener("click", () => {
+      sendCommand("FOCUS:START");
+    });
+    document.getElementById("focusStopBtn").addEventListener("click", () => {
+      sendCommand("FOCUS:STOP");
+      setTimerVisible(false);
+    });
+
+    // Dynamic PWA Manifest & Service Worker setup for installable web app
+    const manifestData = {
+      name: "micro:bit 小狗 PWA",
+      short_name: "小狗PWA",
+      start_url: ".",
+      display: "standalone",
+      background_color: "#eff6ff",
+      theme_color: "#2563eb",
+      icons: []
+    };
+    const manifestBlob = new Blob([JSON.stringify(manifestData)], { type: "application/json" });
+    const manifestLink = document.createElement("link");
+    manifestLink.rel = "manifest";
+    manifestLink.href = URL.createObjectURL(manifestBlob);
+    document.head.appendChild(manifestLink);
+
+    if ("serviceWorker" in navigator) {
+      const swCode = `
+        self.addEventListener("install", (e) => {
+          self.skipWaiting();
+        });
+        self.addEventListener("fetch", (e) => {
+          e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+        });
+      `;
+      const swBlob = new Blob([swCode], { type: "application/javascript" });
+      navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(() => {});
+    }
+  </script>
+</body>
+</html>
